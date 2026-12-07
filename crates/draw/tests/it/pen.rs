@@ -574,3 +574,30 @@ fn a_draft_the_host_ended_is_not_carried_on() {
     pen.click_doc(100.0, 200.0);
     assert_eq!(pen.draft().knots.len(), 1, "a new draft");
 }
+
+// With Auto Add/Delete on, the Pen's cursor says what a press on the draft does: the plus over a segment it splits,
+// the minus over an anchor it removes. The first anchor keeps the close badge, the last anchor and empty canvas none.
+#[trial]
+fn with_auto_add_delete_the_cursor_shows_the_plus_over_a_segment_and_the_minus_over_an_anchor() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+    let mut tool = PenTool::new();
+    tool.auto_add_delete(true);
+    let mut pen = pen_with(tool, view_of);
+    for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0), (60.0, 160.0)] {
+        pen.click_doc(x, y);
+    }
+    let mut badge_at = |x: f64, y: f64| {
+        let at = pen.at(x, y);
+        pen.move_to(at, Modifiers::NONE);
+        pen.fixture.fixture().frame(Vec::new());
+        match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
+            Some(Cursor::Painted(PaintedCursor::Tool { badge, .. })) => badge,
+            other => panic!("the Pen shows its own cursor: {other:?}"),
+        }
+    };
+    assert_eq!(badge_at(110.0, 60.0), Some(CursorBadge::Add), "over a segment: a press adds an anchor");
+    assert_eq!(badge_at(160.0, 60.0), Some(CursorBadge::Subtract), "over an anchor between the ends: a press removes it");
+    assert_eq!(badge_at(60.0, 60.0), Some(CursorBadge::Close), "the first anchor closes");
+    assert_eq!(badge_at(60.0, 160.0), None, "the last anchor neither adds nor removes");
+    assert_eq!(badge_at(300.0, 250.0), None, "over empty canvas");
+}
