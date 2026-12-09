@@ -202,6 +202,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
+    keeps_focus: bool,
 }
 
 /// How a layer row is drawn.
@@ -283,6 +284,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops: None,
             footer: None,
             deletable: false,
+            keeps_focus: false,
         }
     }
 
@@ -391,6 +393,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// A pointer press on a row picks it and leaves key focus where it is, so the document's keys (an arrow nudge, the
+    /// tool keys) keep working after a click in the panel; the keyboard still reaches the rows by Tab. Off by default:
+    /// a press moves key focus to the rows.
+    pub fn keeps_focus(mut self, on: bool) -> Self {
+        self.keeps_focus = on;
+        self
+    }
+
     /// The host's row menu: called with where it was opened (a layer row, an effects row) each pass
     /// while a row menu is chosen; a pick is [`LayersEvent::Menu`]. A right-click outside the
     /// selection selects the row first.
@@ -454,6 +464,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops,
             footer: mut host_footer,
             deletable,
+            keeps_focus,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -480,6 +491,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             deletable,
+            keeps_focus,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
