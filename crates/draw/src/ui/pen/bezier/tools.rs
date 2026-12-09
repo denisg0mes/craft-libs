@@ -181,7 +181,7 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
     let cursor = match hit {
         BezierHit::Fill { .. } => PaintedCursor::arrow(false),
         BezierHit::Anchor { .. } | BezierHit::Handle { .. } if tool == BezierTool::DirectConvert => {
-            cursor_of(PathTool::ConvertPoint, Mods::NONE, precise)
+            cursor_of(PathTool::ConvertPoint, Mods::NONE, precise, true)
         }
         // The Pen's Auto Add/Delete on a path: the pen with the plus over a segment a press splits, with the minus over
         // an anchor it removes.
