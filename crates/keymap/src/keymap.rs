@@ -518,7 +518,14 @@ impl Keymap {
             }
         }
         let best = ranks.iter().map(|(_, r)| *r).min()?;
-        let winners: Vec<usize> = ranks.iter().filter(|(_, r)| *r == best).map(|(i, _)| *i).collect();
+        let mut winners: Vec<usize> = ranks.iter().filter(|(_, r)| *r == best).map(|(i, _)| *i).collect();
+        // A command only an instance runs ([`ModalRule::DeclaredOnly`]) yields to every other binding of the chord at
+        // its rank: it wins only where `accept` refuses those, so the key, the chord a surface shows and the holder of
+        // the chord stay the other command's everywhere else.
+        let declared_only = |i: &usize| self.catalog[*i].modal == ModalRule::DeclaredOnly;
+        if winners.iter().any(|i| !declared_only(i)) {
+            winners.retain(|i| !declared_only(i));
+        }
         let winners = match winners.as_slice() {
             [] => return None,
             [i] => Winners::Run(*i),

@@ -114,7 +114,13 @@ fn modal_tokens(k: &TokenStream, modal: &LitStr) -> syn::Result<TokenStream> {
         "in_dialogs" => quote!(#k::runtime::commands::ModalRule::InDialogs),
         "always" => quote!(#k::runtime::commands::ModalRule::Always),
         "declared" => quote!(#k::runtime::commands::ModalRule::Declared),
-        _ => return Err(syn::Error::new(modal.span(), "`modal` is `\"blocked\"`, `\"in_dialogs\"`, `\"always\"` or `\"declared\"`")),
+        "declared_only" => quote!(#k::runtime::commands::ModalRule::DeclaredOnly),
+        _ => {
+            return Err(syn::Error::new(
+                modal.span(),
+                "`modal` is `\"blocked\"`, `\"in_dialogs\"`, `\"always\"`, `\"declared\"` or `\"declared_only\"`",
+            ));
+        }
     })
 }
 
