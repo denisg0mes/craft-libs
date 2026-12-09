@@ -601,3 +601,34 @@ fn with_auto_add_delete_the_cursor_shows_the_plus_over_a_segment_and_the_minus_o
     assert_eq!(badge_at(60.0, 160.0), None, "the last anchor neither adds nor removes");
     assert_eq!(badge_at(300.0, 250.0), None, "over empty canvas");
 }
+
+/// Whether a line or mesh the next frame paints passes within a point of `at`.
+fn painted_through(pen: &mut Pen, at: Pos2) -> bool {
+    let near = |a: Pos2, b: Pos2| {
+        let ab = b - a;
+        let t = if ab.length_sq() > 0.0 { ((at - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+        (a + ab * t).distance(at) <= 1.0
+    };
+    pen.fixture.fixture().frame_shapes().iter().any(|shape| match shape {
+        egui::Shape::Path(path) => path.points.windows(2).any(|pair| near(pair[0], pair[1])),
+        egui::Shape::LineSegment { points, .. } => near(points[0], points[1]),
+        egui::Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
+            let corner = |i: u32| mesh.vertices[i as usize].pos;
+            tri.len() == 3 && egui::Rect::from_points(&[corner(tri[0]), corner(tri[1]), corner(tri[2])]).expand(1.0).contains(at)
+        }),
+        _ => false,
+    })
+}
+
+/// A draft that takes no press is left for the host's path overlay to draw: the host passes it to the overlay, which
+/// edits it ([`PathMode`](craft_draw::ui::pen::PathMode)), and a drag there drew the edited path beside the Pen's
+/// unchanged copy, so the path showed twice until the release. While sensing, the Pen draws its draft.
+#[trial]
+fn a_draft_that_takes_no_press_is_drawn_by_the_overlay_alone() {
+    let mut pen = Pen::three();
+    let middle = pen.at(110.0, 60.0);
+    assert!(painted_through(&mut pen, middle), "the pen draws the draft it is drawing");
+    pen.fixture.tool_mut().sensing(false);
+    assert!(!painted_through(&mut pen, middle), "a draft that takes no press is not drawn by the pen");
+    assert_eq!(pen.draft().knots.len(), 3, "and stays open");
+}
