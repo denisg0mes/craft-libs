@@ -21,6 +21,8 @@ pub(crate) struct PressAt {
     under: Vec<(Id, Option<PartRef>)>,
     /// The press landed in a popup layer opened above the layer of the widget that holds egui focus.
     over_focus: bool,
+    /// The canvas a modal layer keeps open took the press (`sampler::admitted_press`), not to pan it.
+    admitted: bool,
 }
 
 /// Records that the part `part` of `owner` is declared `holds_drafts`, for the press classification of the next pass.
@@ -34,13 +36,13 @@ pub(crate) fn held_draft(ctx: &Context) -> Option<Id> {
 }
 
 pub(crate) fn press_at(ctx: &Context) -> Option<PressAt> {
-    // A press the modal's canvas took moves no key focus: the dialog keeps it.
-    egui_focus::primary_press_origin(ctx).filter(|pos| !sampler::admitted_press(ctx, *pos)).map(|pos| {
+    egui_focus::primary_press_origin(ctx).map(|pos| {
         let targets = pointer::pass_pointer(ctx).press_targets;
         let (winner, root) = pointer::press_winner(ctx, pos, targets).unzip();
         let under = pointer::shapes_at(ctx, pos);
         let over_focus = super::popup_above_focus(ctx, pos);
-        PressAt { winner, root, target: targets.click, under, over_focus }
+        let admitted = sampler::admitted_press(ctx, pos) && !sampler::panning(ctx);
+        PressAt { winner, root, target: targets.click, under, over_focus, admitted }
     })
 }
 
@@ -53,6 +55,8 @@ struct Plan {
     part: Option<PartRef>,
     pane: Option<Id>,
     was_text: bool,
+    /// A press on a focusable part of the canvas a modal keeps open: the stop focused in the modal gives up the keys.
+    gives_up_keys: bool,
 }
 
 #[derive(Default)]
@@ -101,6 +105,10 @@ impl State {
     /// and its draft when any part under the press declared `holds_drafts`, whatever shape wins, or when the press
     /// lands in a popup opened above it; the stop is then the held draft.
     pub(super) fn classify_press(&mut self, at: &PressAt) {
+        if at.admitted {
+            self.classify_admitted(at);
+            return;
+        }
         let winner = at.winner.as_ref();
         // A press on the focused stop is its own: it keeps the focus and the draft. The stop a press is on is the one it
         // would take focus for, read against the framework's record: egui focus sits on an arena's root while a member
@@ -135,7 +143,26 @@ impl State {
         let leaves = was_text || (kind == PressFocus::Take && owner != text_stop);
         self.press.commit_now = text_stop.filter(|_| leaves);
         let pane = self.stop_of_focus().filter(|_| was_text).and_then(|rec| self.pane_of(&rec));
-        self.press.plan = Some(Plan { kind, owner, root: at.root, part, pane, was_text });
+        self.press.plan = Some(Plan { kind, owner, root: at.root, part, pane, was_text, gives_up_keys: false });
+    }
+
+    /// A press the canvas a modal layer keeps open took moves no focus onto the canvas: the keys stay the dialog's. A
+    /// press there on a part of a canvas control that takes the focus (a pin of the Blur Gallery) leaves the stop focused
+    /// in the dialog all the same, as a press on another of the dialog's controls would: a text stop commits its draft,
+    /// and the dialog is left with nothing focused, so the keys the dialog declares for what the press picked (Delete,
+    /// the arrows) reach their commands instead of the field's typing or a button's arrows. Enter and Escape stay the
+    /// dialog's. Any other press there (an eyedropper's sample, a pan) leaves the focus where it is.
+    fn classify_admitted(&mut self, at: &PressAt) {
+        // The part must be a stop of its own (a control's `focusable` part): a canvas's tool surface senses the focus
+        // too, and a tool's drag under a dialog (the Ruler under Measurement Scale) leaves the field it fills focused.
+        let takes_focus = at.winner.as_ref().is_some_and(|winner| {
+            winner.part.is_some() && classify_press(Some(winner.sense)) == PressFocus::Take && self.find_stop((winner.owner, winner.part)).is_some()
+        });
+        let Some(focused) = self.stop_of_focus().filter(|_| takes_focus && self.in_trapping_scope()) else { return };
+        let text = focused.stop.text.then_some(focused.stop.id);
+        self.press.commit_now = text;
+        self.press.plan =
+            Some(Plan { kind: PressFocus::Keep, owner: text, root: None, part: None, pane: None, was_text: text.is_some(), gives_up_keys: true });
     }
 
     /// The stop this pass's press takes focus for, which the end hook moves focus to.
@@ -161,6 +188,9 @@ impl State {
     /// egui's own surrender rule, by the app's `surrender_focus_on`, decides whether a press elsewhere takes it.
     pub(super) fn apply_press(&mut self, focused: Option<Id>, on_app_widget: bool) -> Vec<Act> {
         let Some(plan) = self.press.plan.take() else { return Vec::new() };
+        if plan.gives_up_keys {
+            return focused.map(Act::Surrender).into_iter().collect();
+        }
         match plan.kind {
             PressFocus::Take => self.take_focus(&plan),
             PressFocus::Release if plan.was_text => match plan.pane {
