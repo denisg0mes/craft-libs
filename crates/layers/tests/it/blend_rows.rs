@@ -141,6 +141,24 @@ fn tab_and_shift_tab_cycle_between_opacity_and_fill() {
     assert_eq!(seen.borrow().len(), 1, "Tab with an unchanged value edits nothing");
 }
 
+/// Enter and Escape in Opacity or Fill give up the focus, so the keys that follow reach the window, where the app's
+/// single-key shortcuts pick tools, instead of the field: Enter after committing, Escape after dropping the typed text.
+#[trial]
+fn enter_and_escape_in_opacity_or_fill_give_up_the_focus() {
+    for (value, finish) in [("80", Key::Enter), ("80", Key::Escape), ("65", Key::Enter), ("65", Key::Escape)] {
+        let (mut fixture, seen) = editable_rows();
+        let at = run(&fixture, value).expect("the value shows").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+        assert!(fixture.focused().is_some(), "typing in {value} has the field focused");
+        fixture.key(finish, Modifiers::NONE).settle();
+        let committed = !seen.borrow().is_empty();
+        assert_eq!(committed, finish == Key::Enter, "{finish:?} in {value} commits only on Enter: {:?}", seen.borrow());
+        assert!(fixture.focused().is_none(), "{finish:?} in {value} leaves no field focused");
+        fixture.type_text("5").settle();
+        assert_eq!(seen.borrow().len(), usize::from(committed), "a key after {finish:?} in {value} edits nothing");
+    }
+}
+
 /// photocraft#19893: a single click in the value puts a caret at the click; a double-click still selects it all.
 #[trial]
 fn a_click_in_the_value_places_a_caret() {
