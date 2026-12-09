@@ -311,7 +311,13 @@ pub(crate) fn layer_at(ctx: &Context, at: Pos2) -> Option<Layer> {
     hole_of_pass(ctx).filter(|hole| hole.answers(at)).map(|hole| hole.layer)
 }
 
-/// Whether the canvas took the primary press at `at` in the running pass: it moves no key focus.
+/// Whether Space is held over the canvas a modal layer keeps open in the running pass: a primary press there pans it.
+pub(crate) fn panning(ctx: &Context) -> bool {
+    hole_of_pass(ctx).is_some_and(|hole| hole.space)
+}
+
+/// Whether the canvas took the primary press at `at` in the running pass: it moves no key focus onto the canvas, though a
+/// press on a focusable part of a canvas control leaves the modal with nothing focused (`focus::press`).
 pub(crate) fn admitted_press(ctx: &Context, at: Pos2) -> bool {
     let Some(hole) = hole_of_pass(ctx) else { return false };
     let modifiers = ctx.input(|input| {
