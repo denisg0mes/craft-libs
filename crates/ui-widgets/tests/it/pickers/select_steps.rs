@@ -188,3 +188,27 @@ fn a_select_with_a_tooltip_is_described_by_it_and_one_without_by_its_value() {
     assert_eq!(description(Some("Set the count")).as_deref(), Some("Set the count"), "the tooltip describes it");
     assert_eq!(description(None).as_deref(), Some("Three"), "without one, its value");
 }
+
+/// A letter typed on the focused, closed Select runs the app command its key is bound to (a single-key tool shortcut)
+/// instead of opening the list on an entry it begins, and leaves the value as it was. A letter no command takes still
+/// opens the list on its first entry. Guards the type-ahead of a closed select holding the app's single-key shortcuts
+/// after a pick from its list.
+#[trial]
+fn a_letter_bound_to_a_command_runs_it_from_a_closed_select() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const TOOL: &str = "trial.tool_t";
+    let mut def = CommandDef::new(TOOL, "Tool T", Scope::app());
+    def.defaults.extend(Binding::parse("T").ok());
+    let catalog = AppCatalog::new(vec![def], 1).expect("catalog");
+    let mut fixture = Fixture::story(&Story::new("select_letters", select));
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    take_output(fixture.ctx());
+    fixture.type_key(Key::T, "t").settle();
+    assert!(take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id == TOOL), "T runs its command");
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "T opens no list");
+    assert_eq!(*fixture.data().value("value", 4u8), 4, "the value stays");
+    fixture.type_key(Key::O, "o").settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "a letter no command takes opens the list");
+}
