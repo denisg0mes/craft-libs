@@ -205,6 +205,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 *taken = true;
                 continue;
             }
+            // A closed select's type-ahead leaves the letter of a key that runs a command now (a tool key) to the
+            // shortcut, so a pick from its list does not hold the app's single-key shortcuts.
+            if leaves_letter_to_shortcut(ctx, rec, driven, &batch.presses, at) {
+                continue;
+            }
             let route = text_route(rec, driven, &typed.text);
             *taken = !route.is_empty();
             if route.iter().any(|(to, _)| !(reads_egui && *to == rec.stop.id)) {
@@ -625,6 +630,19 @@ fn keeps_key(owner: KeyOwner, key: Option<Key>, mods: Mods) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the text at `text` in the batch, typed by one of `presses`, stays out of the type-ahead of the focused stop
+/// `rec`: the stop takes typed letters only as type-ahead (a closed select, not a text field and no open list it drives)
+/// and the press that typed the text runs a command now. Single-key shortcuts then work after a pick from a select,
+/// as in the reference application; a letter no command takes still opens the list on its first entry, and an open
+/// list keeps every letter.
+fn leaves_letter_to_shortcut(ctx: &Context, rec: &StopRec, driven: Option<Driven>, presses: &[Press], text: usize) -> bool {
+    let type_ahead_only = rec.stop.role.type_ahead && !rec.stop.text && rec.stop.keys.owner != OwnerClass::Text && driven.is_none();
+    type_ahead_only
+        && presses.iter().find(|press| press.text == Some(text)).is_some_and(|press| {
+            commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
+        })
 }
 
 /// Where the focused stop `rec` sends the typed `text`, and as what: a digits stop takes its digits, and the rest goes
