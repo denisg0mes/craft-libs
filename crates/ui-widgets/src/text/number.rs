@@ -500,6 +500,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Enter that commits, and Escape, end the edit and give up the focus, so the keys that follow go back to the
+    /// window (a document canvas and its single-key shortcuts): a field the user types one value into and returns to
+    /// the work, as a panel's opacity. Escape still drops the typed text first; an Enter whose text is no number keeps
+    /// the draft and the focus. An inline field ([`FieldLook::Inline`](crate::text::FieldLook::Inline)) always does this.
+    #[must_use]
+    pub fn enter_leaves(mut self) -> Self {
+        self.options.enter_leaves = true;
+        self
+    }
+
     /// Enter in text that is no number ends the edit as leaving the field does: the edit is cancelled
     /// (`CancelReason::Refused`) and the field shows its value again, so the host can say the entry was refused.
     #[must_use]

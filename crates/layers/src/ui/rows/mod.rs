@@ -89,7 +89,9 @@ craft_ui::words! {
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
 ///   typing; Escape during a scrub cancels it. Tab or Shift+Tab in Opacity or Fill commits the typed value and moves to
 ///   the other field with its text selected, so the two fields form a cycle of their own.
-/// - **Typing**: a typed value applies only when the field commits (Tab, Enter, leaving it); Escape drops it.
+/// - **Typing**: a typed value applies only when the field commits (Tab, Enter, leaving it); Escape drops it. Enter and
+///   Escape also give up the focus, so the app's single-key shortcuts (tool letters) work again at once, without a
+///   click on the canvas; an Enter whose text is no number keeps it.
 /// - **Pointer**: a click in a field's value puts the caret at the click; a double-click or a click on the caption
 ///   selects the whole value.
 #[must_use = "show the rows with `show`"]
@@ -249,6 +251,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
             .commit_decimals(0)
             .commit_typed(true)
             .pointer_caret_on_focus(true)
+            .enter_leaves()
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
