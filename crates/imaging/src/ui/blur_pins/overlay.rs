@@ -17,7 +17,9 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::StyleCx;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
-use super::grab::{AXIS_HANDLES, BlurGrab, PinReach, drag, feather_handles, iris_point, round_handle, tilt_point, turn_handle};
+use super::grab::{
+    AXIS_HANDLES, BlurGrab, OUTLINE_SEGMENTS, PinReach, drag, feather_handles, iris_point, outline, round_handle, tilt_point, turn_handle,
+};
 use super::model::{BlurKind, BlurPin, BlurPins};
 use super::style::BlurPinsStyle;
 use super::words::BlurPinsWords;
@@ -38,6 +40,10 @@ const TURN: PartKey = PartKey::new("turn");
 const FOCUS: PartKey = PartKey::new("focus");
 /// A Tilt-Shift dashed line, as [`FOCUS`].
 const TRANSITION: PartKey = PartKey::new("transition");
+/// The outline of the selected Iris or Spin pin.
+const OUTLINE: PartKey = PartKey::new("outline");
+/// Inside the outline of the selected Iris or Spin pin.
+const INSIDE: PartKey = PartKey::new("inside");
 /// The canvas behind the pins: a press there adds a pin.
 const ADD: PartKey = PartKey::new("add");
 
@@ -45,14 +51,16 @@ const ADD: PartKey = PartKey::new("add");
 const NUDGE: f64 = 1.0;
 /// The distance an arrow key moves it with Shift held.
 const NUDGE_FAR: f64 = 10.0;
-/// Segments of the ring's hit shape and of an Iris outline.
+/// Segments of the ring's hit shape.
 const RING_SEGMENTS: usize = 48;
-const OUTLINE_SEGMENTS: usize = 128;
 /// Segments of a full amount arc.
 const ARC_SEGMENTS: f32 = 64.0;
 
-/// The commands of the pins (11). They are app commands: the app owns the pins and runs them with
-/// [`BlurPinsCommand::apply`]; the panel and the menu offer Add Pin, the keyboard path to creating a pin.
+/// The commands of the pins (11). Add Pin is an app command: the app owns the pins and runs it with
+/// [`BlurPinsCommand::apply`], the keyboard path to creating a pin. The others are the keys of the Blur Gallery while its
+/// dialog is open: [`BlurPinsPanel`](super::BlurPinsPanel) declares them in the dialog and runs them, whatever has the
+/// keys there short of a text field (a click on the canvas under the dialog moves no focus). Nothing declares them
+/// elsewhere, so their keys stay the app's there (H the Hand tool's, Delete the document's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::CommandSet)]
 #[command(prefix = "blurPins")]
 #[non_exhaustive]
@@ -61,20 +69,65 @@ pub enum BlurPinsCommand {
     #[command(label = "Add Pin")]
     AddPin,
     /// Remove the selected pin.
-    #[command(label = "Delete Pin")]
+    #[command(label = "Delete Pin", modal = "declared_only", default = "Delete", default = "Backspace")]
     DeletePin,
+    /// Remove every pin and start again from one default pin.
+    #[command(label = "Remove All Pins", modal = "declared_only")]
+    RemoveAllPins,
+    /// Move the selected pin left one document pixel (Shift: ten).
+    #[command(label = "Nudge Pin Left", modal = "declared_only", default = "Left", default = "Shift+Left")]
+    NudgeLeft,
+    /// Move the selected pin right.
+    #[command(label = "Nudge Pin Right", modal = "declared_only", default = "Right", default = "Shift+Right")]
+    NudgeRight,
+    /// Move the selected pin up.
+    #[command(label = "Nudge Pin Up", modal = "declared_only", default = "Up", default = "Shift+Up")]
+    NudgeUp,
+    /// Move the selected pin down.
+    #[command(label = "Nudge Pin Down", modal = "declared_only", default = "Down", default = "Shift+Down")]
+    NudgeDown,
+    /// Select the pin before the selected one.
+    #[command(label = "Previous Pin", modal = "declared_only", default = "PageUp")]
+    PreviousPin,
+    /// Select the pin after the selected one.
+    #[command(label = "Next Pin", modal = "declared_only", default = "PageDown")]
+    NextPin,
+    /// Hide the pins on the canvas while the key is held.
+    #[command(label = "Hide Pins", kind = "momentary", modal = "declared_only", default = "H")]
+    HidePins,
+    /// Show the blur mask while the key is held: black where the image stays sharp, lighter where it blurs more.
+    #[command(label = "Show Blur Mask", kind = "momentary", modal = "declared_only", default = "M")]
+    ShowMask,
+    /// Turn the preview on or off.
+    #[command(label = "Toggle Preview", modal = "declared_only", default = "P")]
+    TogglePreview,
 }
 
 impl BlurPinsCommand {
-    /// Runs the command on `pins`. Returns whether the pins changed.
-    pub fn apply(self, pins: &mut BlurPins) -> bool {
+    /// Runs the command on `pins`; `far` moves a nudge ten pixels instead of one. Returns whether the pins changed: the
+    /// view commands (Hide Pins, Show Blur Mask, Toggle Preview) change none.
+    pub fn apply_with(self, pins: &mut BlurPins, far: bool) -> bool {
+        let step = if far { NUDGE_FAR } else { NUDGE };
         match self {
             BlurPinsCommand::AddPin => {
                 let b = pins.bounds;
                 pins.add(Point::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))
             }
             BlurPinsCommand::DeletePin => pins.remove_selected(),
+            BlurPinsCommand::RemoveAllPins => pins.remove_all(),
+            BlurPinsCommand::NudgeLeft => pins.nudge_selected(Point::new(-step, 0.0)),
+            BlurPinsCommand::NudgeRight => pins.nudge_selected(Point::new(step, 0.0)),
+            BlurPinsCommand::NudgeUp => pins.nudge_selected(Point::new(0.0, -step)),
+            BlurPinsCommand::NudgeDown => pins.nudge_selected(Point::new(0.0, step)),
+            BlurPinsCommand::PreviousPin => pins.step_selection(-1),
+            BlurPinsCommand::NextPin => pins.step_selection(1),
+            BlurPinsCommand::HidePins | BlurPinsCommand::ShowMask | BlurPinsCommand::TogglePreview => false,
         }
+    }
+
+    /// [`apply_with`](Self::apply_with) a near nudge.
+    pub fn apply(self, pins: &mut BlurPins) -> bool {
+        self.apply_with(pins, false)
     }
 }
 
@@ -114,10 +167,12 @@ fn circle_shape(centre: Pos2, radius: f32) -> HitShape {
     HitShape::circle(centre, radius)
 }
 
-/// The marks in the legacy grab order: the selected pin's handles, its ring and lines, every pin's dot, the canvas.
+/// The marks with their hit order, as [`grab`](super::grab) has it: the selected pin's handles, then every pin's dot
+/// (so another pin's dot beside the selected pin's ring or outline is that pin's), then the selected pin's ring, its
+/// Tilt-Shift lines and outline, the inside of its outline, and the canvas, where a press adds a pin.
 fn marks(pins: &BlurPins, view: &CanvasView, reach: &PinReach, canvas: Rect) -> Vec<Mark> {
     let screen = |p: Point| view.to_screen(p);
-    let handle = HitPriority::new(HitLevel::Handle, 0);
+    let handle = HitPriority::new(HitLevel::Handle, 1);
     let mut out = Vec::new();
     if let Some(index) = pins.selected
         && let Some(pin) = pins.pins.get(index)
@@ -186,13 +241,28 @@ fn marks(pins: &BlurPins, view: &CanvasView, reach: &PinReach, canvas: Rect) -> 
             shape: HitShape::polyline(ring, true),
             priority: HitPriority::new(HitLevel::Edge, 1),
         });
+        if let Some(shape) = pin.iris {
+            let corners: Vec<Pos2> = outline(pins, pin, shape, OUTLINE_SEGMENTS).into_iter().map(screen).collect();
+            out.push(Mark {
+                part: OUTLINE.into(),
+                grab: BlurGrab::Outline { pin: index },
+                shape: HitShape::polyline_within(corners.clone(), true, reach.line_grab),
+                priority: HitPriority::new(HitLevel::Edge, 0),
+            });
+            out.push(Mark {
+                part: INSIDE.into(),
+                grab: BlurGrab::Inside { pin: index },
+                shape: HitShape::Polygon(corners),
+                priority: HitPriority::new(HitLevel::Body, 0),
+            });
+        }
     }
     for (index, pin) in pins.pins.iter().enumerate() {
         out.push(Mark {
             part: PIN.at(index as u64),
             grab: BlurGrab::Pin { pin: index },
             shape: circle_shape(screen(pins.to_document(pin)), reach.grab),
-            priority: HitPriority::new(HitLevel::Body, 0),
+            priority: HitPriority::new(HitLevel::Handle, 0),
         });
     }
     out.push(Mark { part: ADD.into(), grab: BlurGrab::New, shape: HitShape::Rect(canvas), priority: HitPriority::new(HitLevel::Background, 0) });
@@ -203,13 +273,17 @@ fn marks(pins: &BlurPins, view: &CanvasView, reach: &PinReach, canvas: Rect) -> 
 /// (Tilt-Shift: its lines and turn dots).
 ///
 /// - A press on a pin selects it and a drag moves it; a press on the selected pin's ring turns its amount, and on a
-///   handle or a Tilt-Shift line shapes it. A press on the canvas outside the pins adds a pin and drags it
-///   (Tilt-Shift has one band and adds none). A press that moves is one gesture; a click that only adds or selects
-///   is a set. Escape cancels the drag. A press with Cmd (Ctrl) held is the host's: the pins change nothing and report
-///   it as [`BlurPinsOutput::ignored_press`], for the app's tool.
+///   handle or a Tilt-Shift line shapes it. Iris and Spin, as Photoshop: a drag inside the selected pin's outline moves
+///   the pin with its shape, and a drag of the outline itself scales the shape. A press on the canvas outside the
+///   selected pin's outline and off every pin adds a pin and drags it (Tilt-Shift has one band and adds none). A
+///   press that moves is one gesture; a click that only adds or selects is a set. Escape cancels the drag. A drag of a
+///   pin, or inside the selected one, with Cmd and Alt (Ctrl and Alt) held carries away a copy of it. Any other press
+///   with Cmd (Ctrl) held is the host's: the pins change nothing and report it as [`BlurPinsOutput::ignored_press`],
+///   for the app's tool.
 /// - The pins are one Tab stop. Page Up and Page Down select the previous or next pin, the arrow keys move it one
 ///   document pixel (Shift ten) and Delete or Backspace remove it. [`BlurPinsCommand::AddPin`] adds a pin at the
-///   middle of the bounds.
+///   middle of the bounds. Under the Blur Gallery's modal dialog, where a click on the canvas moves no key focus, the
+///   same keys are [`BlurPinsCommand`]s that the dialog's [`BlurPinsPanel`](super::BlurPinsPanel) runs.
 /// - Show it at the canvas's rect in the canvas body, after the document.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(canvas_control, content_painter)]
@@ -233,7 +307,20 @@ impl<'a> BlurPinsOverlay<'a> {
         for mark in marks(pins, view, &reach, cx.rect) {
             let Some(result) = cx.part_if_declared(mark.part) else { continue };
             let press = result.press;
+            let copies = matches!(mark.grab, BlurGrab::Pin { .. } | BlurGrab::Inside { .. }) && press.mods.cmd && press.mods.alt;
             match press.phase {
+                PressPhase::Down { start, .. } if start.button == PointerButton::Primary && copies => {
+                    let from = view.to_doc(start.origin);
+                    let mut at = pins.clone();
+                    let mut grab = mark.grab;
+                    if let Some(pin) = mark.grab.pin_index()
+                        && at.duplicate(pin)
+                    {
+                        grab = BlurGrab::Pin { pin: at.pins.len() - 1 };
+                    }
+                    // A copy lives only if it is dragged away: a click leaves the pins as they were.
+                    held = Some(Held { grab, start: at.clone(), pending: None, from, last: from, frame: at, began: false });
+                }
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && press.mods.cmd => {
                     self.ignored_press = Some(ToolPointer::new(start.origin, start.button, start.time).mods(press.mods).clicks(start.clicks));
                 }
@@ -420,12 +507,9 @@ impl Component for BlurPinsOverlay<'_> {
                         .pointer_only("BlurPinsCommand::AddPin adds a pin at the middle of the bounds");
                 }
                 _ => {
-                    cx.part(mark.part, mark.shape)
-                        .sense(sense)
-                        .priority(mark.priority)
-                        .cursor(cursor)
-                        .drag_cursor(cursor)
-                        .pointer_only("a handle shapes the selected pin by pointer; the Blur row of the panel sets its amount");
+                    cx.part(mark.part, mark.shape).sense(sense).priority(mark.priority).cursor(cursor).drag_cursor(cursor).pointer_only(
+                        "the handles, outline and inside shape or move the selected pin; the arrows move it, the panel's Blur sets its amount",
+                    );
                 }
             }
         }
@@ -546,16 +630,7 @@ fn selected(scene: &Scene<'_>, pin: &BlurPin, centre: Pos2) {
     let screen = |p: Point| view.to_screen(p);
     if let Some(shape) = pin.iris {
         // Where the blur reaches its full amount (Iris) or where the spin ends.
-        let m = shape.exponent();
-        let outline: Vec<Pos2> = (0..=OUTLINE_SEGMENTS)
-            .map(|n| {
-                let a = TAU * n as f64 / OUTLINE_SEGMENTS as f64;
-                let (sin, cos) = a.sin_cos();
-                let r = (cos.abs().powf(m) + sin.abs().powf(m)).powf(-1.0 / m);
-                screen(iris_point(pins, pin, shape, r * cos, r * sin))
-            })
-            .collect();
-        scene.line(PaintShape::Path(outline));
+        scene.line(PaintShape::Path(outline(pins, pin, shape, OUTLINE_SEGMENTS).into_iter().map(screen).collect()));
         for (u, v) in AXIS_HANDLES {
             scene.handle(&PaintShape::Circle(screen(iris_point(pins, pin, shape, u, v)), dot));
         }

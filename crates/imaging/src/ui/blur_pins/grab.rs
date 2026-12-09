@@ -98,6 +98,19 @@ pub enum BlurGrab {
         /// The pin's index.
         pin: usize,
     },
+    /// The outline of an Iris or Spin pin, away from its handles: scales the shape about its centre.
+    #[non_exhaustive]
+    Outline {
+        /// The pin's index.
+        pin: usize,
+    },
+    /// Inside an Iris or Spin pin's outline, away from its dot, ring and handles: moves the pin with its shape, as its
+    /// dot does (Photoshop's drag inside the ellipse).
+    #[non_exhaustive]
+    Inside {
+        /// The pin's index.
+        pin: usize,
+    },
     /// Nothing: a click adds a pin (not Tilt-Shift).
     New,
 }
@@ -143,14 +156,42 @@ impl BlurGrab {
         BlurGrab::Pin { pin }
     }
 
+    /// The outline of pin `pin`.
+    pub fn outline(pin: usize) -> Self {
+        BlurGrab::Outline { pin }
+    }
+
+    /// The inside of pin `pin`'s outline.
+    pub fn inside(pin: usize) -> Self {
+        BlurGrab::Inside { pin }
+    }
+
+    /// The pin the grab belongs to; `None` for [`BlurGrab::New`].
+    pub fn pin_index(self) -> Option<usize> {
+        match self {
+            BlurGrab::Axis { pin, .. }
+            | BlurGrab::Round { pin }
+            | BlurGrab::Feather { pin, .. }
+            | BlurGrab::Turn { pin, .. }
+            | BlurGrab::Focus { pin }
+            | BlurGrab::Transition { pin }
+            | BlurGrab::Ring { pin }
+            | BlurGrab::Pin { pin }
+            | BlurGrab::Outline { pin }
+            | BlurGrab::Inside { pin } => Some(pin),
+            BlurGrab::New => None,
+        }
+    }
+
     /// The cursor over this grab: Alias for the ring, rounding and turn dots; Move for the axis and
-    /// feather handles; ResizeVertical for the Tilt-Shift lines; Grab for a pin; Crosshair over
-    /// nothing (Default for Tilt-Shift, which adds no pin).
+    /// feather handles and inside an outline; ResizeNwSe on an outline; ResizeVertical for the Tilt-Shift lines; Grab
+    /// for a pin; Crosshair over nothing (Default for Tilt-Shift, which adds no pin).
     pub fn cursor(self, tilt_shift: bool) -> CursorIcon {
         // pc: crates/ui-egui/src/dialogs/blur_pins.rs:539-546.
         match self {
             BlurGrab::Ring { .. } | BlurGrab::Round { .. } | BlurGrab::Turn { .. } => CursorIcon::Alias,
-            BlurGrab::Axis { .. } | BlurGrab::Feather { .. } => CursorIcon::Move,
+            BlurGrab::Axis { .. } | BlurGrab::Feather { .. } | BlurGrab::Inside { .. } => CursorIcon::Move,
+            BlurGrab::Outline { .. } => CursorIcon::ResizeNwSe,
             BlurGrab::Focus { .. } | BlurGrab::Transition { .. } => CursorIcon::ResizeVertical,
             BlurGrab::Pin { .. } => CursorIcon::Grab,
             BlurGrab::New if tilt_shift => CursorIcon::Default,
@@ -176,7 +217,7 @@ pub fn iris_point(pins: &BlurPins, pin: &BlurPin, shape: IrisShape, u: f64, v: f
 }
 
 /// A document point in a shaped pin's local coordinates (the engine's `u`, `v`).
-fn iris_local(pins: &BlurPins, pin: &BlurPin, shape: IrisShape, at: Point) -> (f64, f64) {
+pub(super) fn iris_local(pins: &BlurPins, pin: &BlurPin, shape: IrisShape, at: Point) -> (f64, f64) {
     // pc: crates/ui-egui/src/dialogs/blur_pins.rs:331 `iris_local`.
     let c = pins.to_document(pin);
     let side = pins.short_side();
@@ -206,6 +247,29 @@ pub fn feather_handles(shape: IrisShape) -> [(f64, f64); 4] {
     [(k, k), (-k, k), (-k, -k), (k, -k)]
 }
 
+/// The superellipse norm of the local point `(u, v)` of `shape`: 1 on its outline, less inside.
+fn extent(shape: IrisShape, u: f64, v: f64) -> f64 {
+    let m = shape.exponent();
+    (u.abs().powf(m) + v.abs().powf(m)).powf(1.0 / m)
+}
+
+/// Corners of a shaped pin's outline in document pixels, `segments` of them round the shape (the first and the last
+/// meet): where the blur reaches its full amount (Iris) or where the spin ends.
+pub(super) fn outline(pins: &BlurPins, pin: &BlurPin, shape: IrisShape, segments: usize) -> Vec<Point> {
+    let m = shape.exponent();
+    (0..=segments)
+        .map(|n| {
+            let a = std::f64::consts::TAU * n as f64 / segments as f64;
+            let (sin, cos) = a.sin_cos();
+            let r = (cos.abs().powf(m) + sin.abs().powf(m)).powf(-1.0 / m);
+            iris_point(pins, pin, shape, r * cos, r * sin)
+        })
+        .collect()
+}
+
+/// Segments of the outline the pure [`grab`] measures a press against, as the overlay's hit shape has.
+pub(super) const OUTLINE_SEGMENTS: usize = 128;
+
 /// The point of the Tilt-Shift band `offset` pixels across it (along its normal) and `along`
 /// pixels along it from the centre, in document pixels.
 pub fn tilt_point(pins: &BlurPins, pin: &BlurPin, band: TiltBand, offset: f64, along: f64) -> Point {
@@ -232,9 +296,10 @@ pub fn turn_handle(pins: &BlurPins, pin: &BlurPin, band: TiltBand, view: &Canvas
     tilt_point(pins, pin, band, side * band.focus * pins.short_side(), along)
 }
 
-/// What a press at screen point `at` grabs: the selected pin's handles first (within
-/// the grab, the Tilt-Shift lines within `.line_grab`), then its ring (`.ring` ±
-/// `.ring_band`), then any pin's dot (`.grab`), else [`BlurGrab::New`].
+/// What a press at screen point `at` grabs, in the overlay's hit order: the selected pin's handles first (within the
+/// grab), then any pin's dot (`.grab`, the nearest), then the selected pin's ring (`.ring` ± `.ring_band`), its
+/// Tilt-Shift lines (within `.line_grab`), its outline (within `.line_grab`) and its inside, else [`BlurGrab::New`]. A
+/// dot of another pin beside the selected pin's ring or outline is that pin's.
 pub fn grab(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> BlurGrab {
     // pc: crates/ui-egui/src/dialogs/blur_pins.rs:474 `grab`, :468 `line_distance`.
     if !valid(pins) {
@@ -266,6 +331,13 @@ pub fn grab(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> B
                 }
             }
         }
+    }
+    if let Some(dot) = nearest_dot(pins, view, at, reach) {
+        return BlurGrab::Pin { pin: dot };
+    }
+    if let Some(index) = pins.selected
+        && let Some(pin) = pins.pins.get(index)
+    {
         let centre = screen(pins.to_document(pin));
         let from_centre = point_distance(at, centre);
         if (from_centre - reach.ring).abs() <= reach.ring_band {
@@ -288,14 +360,29 @@ pub fn grab(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> B
                 return BlurGrab::Transition { pin: index };
             }
         }
+        if let Some(shape) = pin.iris {
+            let corners: Vec<Pos2> = outline(pins, pin, shape, OUTLINE_SEGMENTS).into_iter().map(screen).collect();
+            if corners.windows(2).any(|pair| segment_distance(at, pair[0], pair[1]) <= reach.line_grab) {
+                return BlurGrab::Outline { pin: index };
+            }
+            let (u, v) = iris_local(pins, pin, shape, view.to_doc(at));
+            if extent(shape, u, v) < 1.0 {
+                return BlurGrab::Inside { pin: index };
+            }
+        }
     }
+    BlurGrab::New
+}
+
+/// The pin whose dot lies within the grab of `at`, the nearest.
+fn nearest_dot(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> Option<usize> {
     pins.pins
         .iter()
         .enumerate()
-        .map(|(index, pin)| (index, point_distance(at, screen(pins.to_document(pin)))))
+        .map(|(index, pin)| (index, point_distance(at, view.to_screen(pins.to_document(pin)))))
         .filter(|(_, distance)| *distance <= reach.grab)
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map_or(BlurGrab::New, |(index, _)| BlurGrab::Pin { pin: index })
+        .map(|(index, _)| index)
 }
 
 /// A drag's effect on `pins`: `start` is the pins at the press, `from` and `to` the press and
@@ -303,8 +390,9 @@ pub fn grab(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> B
 /// angle swept from `from` to `to` about the pin, the short way (a whole turn is
 /// [`BlurKind::max`]); an axis handle sets its radius and the angle; the rounding square sets the
 /// roundness along the diagonal; a feather dot sets the feather; a turn dot the band's angle; the
-/// Tilt-Shift lines their widths. No modifier changes a drag (PhotoCraft's). [`BlurGrab::New`]
-/// changes nothing: the caller adds the pin ([`BlurPins::add`]) and drags it as a
+/// Tilt-Shift lines their widths; the inside moves the pin as its dot does; the outline scales the shape about its
+/// centre, so the point pressed follows the pointer outward or inward. No modifier changes a drag (PhotoCraft's).
+/// [`BlurGrab::New`] changes nothing: the caller adds the pin ([`BlurPins::add`]) and drags it as a
 /// [`BlurGrab::Pin`].
 ///
 /// The ring sweeps less than half a turn between `from` and `to`; to turn the amount through
@@ -313,17 +401,7 @@ pub fn grab(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> B
 pub fn drag(pins: &mut BlurPins, grab: BlurGrab, start: &BlurPins, from: Point, to: Point) {
     // pc: crates/ui-egui/src/dialogs/blur_pins.rs:585-672 (the drags), :322 `iris_point`, :331
     // `iris_local`, :340 `diagonal`, :346-360 (handles), :362 `tilt_point`, :369 `tilt_offset`.
-    let index = match grab {
-        BlurGrab::Axis { pin, .. }
-        | BlurGrab::Round { pin }
-        | BlurGrab::Feather { pin, .. }
-        | BlurGrab::Turn { pin, .. }
-        | BlurGrab::Focus { pin }
-        | BlurGrab::Transition { pin }
-        | BlurGrab::Ring { pin }
-        | BlurGrab::Pin { pin } => pin,
-        BlurGrab::New => return,
-    };
+    let Some(index) = grab.pin_index() else { return };
     let Some(&origin) = start.pins.get(index) else { return };
     if index >= pins.pins.len() || !valid(start) {
         return;
@@ -333,8 +411,19 @@ pub fn drag(pins: &mut BlurPins, grab: BlurGrab, start: &BlurPins, from: Point, 
     let kind = start.kind;
     let mut pin = origin;
     match grab {
-        BlurGrab::Pin { .. } => {
+        BlurGrab::Pin { .. } | BlurGrab::Inside { .. } => {
             (pin.x, pin.y) = start.from_document(Point::new(centre.x + to.x - from.x, centre.y + to.y - from.y));
+        }
+        BlurGrab::Outline { .. } => {
+            if let Some(shape) = origin.iris {
+                let (u0, v0) = iris_local(start, &origin, shape, from);
+                let (u1, v1) = iris_local(start, &origin, shape, to);
+                let (pressed, now) = (extent(shape, u0, v0), extent(shape, u1, v1));
+                if pressed > 1e-9 && now.is_finite() {
+                    let scale = now / pressed;
+                    pin.iris = Some(IrisShape { radius_x: shape.radius_x * scale, radius_y: shape.radius_y * scale, ..shape }.clean());
+                }
+            }
         }
         BlurGrab::Ring { .. } => {
             let angle = |p: Point| (p.y - centre.y).atan2(p.x - centre.x);

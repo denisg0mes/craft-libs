@@ -255,13 +255,80 @@ impl BlurPins {
     /// Removes the selected pin unless it is the last; the one before it is selected.
     pub fn remove_selected(&mut self) -> bool {
         // pc: crates/ui-egui/src/dialogs/blur_pins.rs:385 `remove_selected`.
-        let Some(index) = self.selected.filter(|index| *index < self.pins.len()) else { return false };
-        if self.kind == BlurKind::TiltShift || self.pins.len() <= 1 {
+        if !self.can_remove() {
             return false;
         }
+        let Some(index) = self.selected else { return false };
         self.pins.remove(index);
         self.selected = Some(index.saturating_sub(1));
         true
+    }
+
+    /// Whether [`remove_selected`](Self::remove_selected) removes a pin: one is selected and it is not the last (a
+    /// filter with no pin blurs nothing, so the gallery keeps one, as it opens with one). Tilt-Shift keeps its band.
+    pub fn can_remove(&self) -> bool {
+        self.kind != BlurKind::TiltShift && self.pins.len() > 1 && self.selected.is_some_and(|index| index < self.pins.len())
+    }
+
+    /// Whether [`remove_all`](Self::remove_all) changes the pins: they are not already the one default pin.
+    pub fn can_remove_all(&self) -> bool {
+        self.kind != BlurKind::TiltShift && self.pins != self.reset().pins
+    }
+
+    /// Removes every pin and starts again from one pin in the middle of the bounds with the default amount and shape,
+    /// selected (Photoshop's Remove All Pins, less the empty gallery: one pin stays, as with
+    /// [`remove_selected`](Self::remove_selected)). Tilt-Shift keeps its band. Returns whether the pins changed.
+    pub fn remove_all(&mut self) -> bool {
+        if !self.can_remove_all() {
+            return false;
+        }
+        *self = self.reset();
+        true
+    }
+
+    /// One default pin in the middle of the bounds, selected.
+    fn reset(&self) -> BlurPins {
+        BlurPins::new(self.kind, self.bounds, BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT))
+    }
+
+    /// Adds a copy of pin `index` (its place, amount and shape) after the others and selects it: the pin a ⌘⌥ (Ctrl+Alt)
+    /// drag carries away. Not for Tilt-Shift, not past [`MAX_PINS`]. Returns whether it was added.
+    pub fn duplicate(&mut self, index: usize) -> bool {
+        let Some(&pin) = self.pins.get(index) else { return false };
+        if self.kind == BlurKind::TiltShift || self.pins.len() >= MAX_PINS {
+            return false;
+        }
+        self.pins.push(pin);
+        self.selected = Some(self.pins.len() - 1);
+        true
+    }
+
+    /// Selects the pin `by` places after the selected one (before it when negative), wrapping round; the first or the
+    /// last when none is selected. Returns whether the selection changed.
+    pub fn step_selection(&mut self, by: isize) -> bool {
+        let count = self.pins.len();
+        if count == 0 || by == 0 {
+            return false;
+        }
+        let next = match self.selected.filter(|index| *index < count) {
+            Some(index) => (index as isize + by).rem_euclid(count as isize) as usize,
+            None if by > 0 => 0,
+            None => count - 1,
+        };
+        let changed = self.selected != Some(next);
+        self.selected = Some(next);
+        changed
+    }
+
+    /// Moves the selected pin `by` document pixels, staying inside the bounds. Returns whether it moved.
+    pub fn nudge_selected(&mut self, by: Point) -> bool {
+        let Some(index) = self.selected.filter(|index| *index < self.pins.len()) else { return false };
+        let at = self.to_document(&self.pins[index]);
+        let (x, y) = self.from_document(Point::new(at.x + by.x, at.y + by.y));
+        let pin = &mut self.pins[index];
+        let moved = (pin.x, pin.y) != (x, y);
+        (pin.x, pin.y) = (x, y);
+        moved
     }
 
     /// The pins cleaned: positions in 0..=1, amounts in 0..=[`BlurKind::max`], shapes and bands
