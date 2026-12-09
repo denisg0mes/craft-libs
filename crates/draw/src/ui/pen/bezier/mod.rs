@@ -967,10 +967,12 @@ impl<'a> BezierOverlay<'a> {
                 // ⌥ held at a press on a corner anchor: the drag pulls out one handle and the other
                 // stays where it is (PhotoCraft #12740, measured on a closed corner square). The
                 // presses the issue lists as not measured keep today's mirrored pair: a smooth
-                // anchor, ⇧ held with ⌥, and either end anchor of an open subpath.
+                // anchor, ⇧ held with ⌥, and either end anchor of an open subpath. Under DirectConvert
+                // the ⌥ is the one of ⌘⌥ that made the tool Convert Point, so its drag pulls the pair.
                 let corner = knot_at(path, knot).is_some_and(|k| !k.smooth);
                 let interior = Self::path(paths, path).and_then(|p| p.subpaths.get(knot.subpath)).is_some_and(|s| Self::interior(s, knot));
-                Target::Convert { path, knot, alone: mods.alt && !mods.shift && corner && interior }
+                let alt_is_convert_own = self.tool == BezierTool::Convert && mods.alt;
+                Target::Convert { path, knot, alone: alt_is_convert_own && !mods.shift && corner && interior }
             }
             (_, BezierHit::Anchor { path, knot }) => {
                 let from = knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor);
