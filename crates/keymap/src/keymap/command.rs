@@ -65,6 +65,11 @@ pub enum ModalRule {
     /// Does not fire while a dialog is open, except to an instance inside the top modal layer that declares the
     /// command (it publishes the command's state, or its focused component takes the command as an edit).
     Declared,
+    /// Fires only to an instance that publishes the command's state: inside the top modal layer while one is open, else
+    /// the innermost one around the focus. With no such instance the command is refused, and a press of its key goes on
+    /// to the key's next binding: a key that a dialog's control takes while the dialog is open (the Blur Gallery's H)
+    /// stays the app's (the Hand tool's) everywhere else.
+    DeclaredOnly,
 }
 
 /// A command as the registry describes it: the catalog entry of the keymap and of every command surface.
