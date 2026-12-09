@@ -2,7 +2,7 @@
 
 use craft_keymap::{
     Active, Binding, Chord, CommandDef, CommandRef, DeleteKeys, Dispatch, DropReason, Key, KeyInput, Keymap, Layout, Lookup, MAX_COMMANDS, Matcher,
-    Mods, Overrides, Platform, Policy, Press, Problem, Scope, Scopes, Trigger,
+    ModalRule, Mods, Overrides, Platform, Policy, Press, Problem, Scope, Scopes, Trigger,
 };
 use serde_json::json;
 
@@ -150,6 +150,21 @@ fn a_command_shows_only_the_chords_the_lookup_runs_it_for() {
 
     let alone = Keymap::new(vec![app("layer.hide", &["Cmd+,"]), app("edit.settings", &["Cmd+,"])], Scopes::new(), Platform::Mac);
     assert_eq!(alone.shown_chord(&cmd("edit.settings")), None, "every key shadowed");
+}
+
+/// A command only an instance runs (`ModalRule::DeclaredOnly`) yields its chord to any other command bound to it at the
+/// same rank, wherever it stands in the catalog: the other runs, shows the chord and holds it. Where the other is refused
+/// (a modal dialog blocks a tool), the press runs the declared command.
+#[test]
+fn a_command_only_an_instance_runs_yields_its_chord_to_the_others() {
+    let gallery = app("gallery.hidePins", &["H"]).with_modal(ModalRule::DeclaredOnly);
+    let km = Keymap::new(vec![gallery, app("tool.hand", &["H"])], Scopes::new(), Platform::Mac);
+    assert_eq!(press(&km, "H", &Active::NONE), run("tool.hand"));
+    assert_eq!(km.shown_chord(&cmd("tool.hand")), Some(chord("H")), "the tool shows its key");
+    assert_eq!(km.shown_chord(&cmd("gallery.hidePins")), None);
+    assert_eq!(km.holder(&chord("H")), Some(cmd("tool.hand")));
+    let refused = |command: &CommandRef| *command != cmd("tool.hand");
+    assert_eq!(km.lookup_where(&chord("H"), false, &Active::NONE, &[], &refused), run("gallery.hidePins"), "the tool refused");
 }
 
 /// A command the app runs itself keeps its bindings and the chord they show, and matching passes over it: the lookup

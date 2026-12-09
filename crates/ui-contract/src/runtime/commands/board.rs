@@ -813,7 +813,8 @@ impl Board {
         // A command no set registers is never blocked.
         let rule = def.map(|def| def.modal);
         // The instance inside the top modal that declares the command, which then answers for it.
-        let declaring = (rule == Some(ModalRule::Declared)).then(|| self.declaring(ctx, command, from, reads)).flatten();
+        let declaring =
+            matches!(rule, Some(ModalRule::Declared | ModalRule::DeclaredOnly)).then(|| self.declaring(ctx, command, from, reads)).flatten();
         // The declaring instance answers for the command: it is where the command is delivered. The focused component
         // answers for itself, so the app's state of the command does not apply.
         let instance = match declaring {
@@ -859,7 +860,9 @@ impl Board {
                 Some(_) => reached,
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
-        let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
+        // A command only an instance runs is refused where none declares it, so its key goes on to its next binding.
+        let undeclared = rule == Some(ModalRule::DeclaredOnly) && !matches!(declaring, Some(Declaration::Instance(_)));
+        let refused = undeclared || !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
         // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
         let behind_modal = from.modal_open
             && !modal
@@ -2056,7 +2059,7 @@ fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &Com
     );
     let changed = with(ctx, |board| {
         let scope = board.scope_of(command);
-        let declared = board.def(command).is_some_and(|def| def.modal == ModalRule::Declared);
+        let declared = board.def(command).is_some_and(|def| matches!(def.modal, ModalRule::Declared | ModalRule::DeclaredOnly));
         debug_assert!(
             !is_app(scope) || declared,
             "{command} is an app-scope command: its state comes from `FrameInput.commands`, unless the command is declared by an instance"
